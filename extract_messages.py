@@ -355,14 +355,27 @@ def main():
 
         # CSV export if requested
         if args.csv_out:
-            # build id -> (output_file, month_dir) map from DB if available
+            # build maps from DB: by id and by title+update_time key
             id_map = {}
+            tk_map = {}
             if os.path.exists(_db_path()):
                 conn = sqlite3.connect(_db_path())
                 try:
                     cur = conn.cursor()
-                    cur.execute('SELECT conv_id, output_file, month_dir FROM processed_conversations')
-                    id_map = {cid: (of, md) for (cid, of, md) in cur.fetchall()}
+                    cur.execute('SELECT conv_id, update_time, title, output_file, month_dir FROM processed_conversations')
+                    rows = cur.fetchall()
+                    for cid, ut, title_db, of, md in rows:
+                        # format update_time consistently with pruned.json
+                        ut_str = ''
+                        if ut is not None:
+                            try:
+                                ut_str = datetime.fromtimestamp(float(ut)).strftime('%Y-%m-%d %H:%M:%S')
+                            except Exception:
+                                ut_str = str(ut)
+                        rec = {"id": cid, "output_file": of, "month_dir": md}
+                        id_map[cid] = rec
+                        tk_key_db = f"tk:{title_db}|{ut_str}"
+                        tk_map[tk_key_db] = rec
                 finally:
                     conn.close()
 
@@ -375,11 +388,33 @@ def main():
                     for entry in items:
                         title = entry.get('title', '')
                         ut_str = entry.get('update_time', '')
-                        cid = entry.get('id') or hashlib.sha256(f"{title}|{ut_str}".encode('utf-8')).hexdigest()
-                        out_file, mdir = id_map.get(cid, ('', month))
+                        cid_in = entry.get('id')
+                        tk_key = f"tk:{title}|{ut_str}"
+
+                        rec = None
+                        if cid_in and cid_in in id_map:
+                            rec = id_map[cid_in]
+                        elif tk_key in tk_map:
+                            rec = tk_map[tk_key]
+
+                        if rec:
+                            chosen_id = cid_in or rec["id"]
+                            out_file = rec.get("output_file", '')
+                            # make path relative to repository/script dir if available
+                            if out_file:
+                                try:
+                                    out_file = os.path.relpath(out_file, start=SCRIPT_DIR)
+                                except Exception as e:
+                                    logging.debug("Could not make path relative: %s", e)
+                            mdir = rec.get("month_dir", month)
+                        else:
+                            chosen_id = cid_in or hashlib.sha256(f"{title}|{ut_str}".encode('utf-8')).hexdigest()
+                            out_file = ''
+                            mdir = month
+
                         mcount = len(entry.get('messages', []))
                         writer.writerow([
-                            cid,
+                            chosen_id,
                             title,
                             entry.get('create_time', ''),
                             ut_str,
